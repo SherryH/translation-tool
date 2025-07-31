@@ -1,0 +1,240 @@
+// Multi-Agent Translation System Database Schema
+// Based on ARCHITECTURE_ANALYSIS.md specifications
+// Optimized for SQLite with performance indexes
+
+generator client {
+  provider = "prisma-client-js"
+  binaryTargets = ["native", "darwin", "linux-musl"]
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// Documents table - Track processing state
+model Document {
+  id                 Int       @id @default(autoincrement())
+  filename           String
+  fileHash           String    @unique
+  sourceLanguage     String    // LanguageCode as string
+  targetLanguage     String    // LanguageCode as string
+  documentType       String    @default("general") // DocumentType as string
+  status             String    @default("pending") // pending|processing|completed|failed
+  totalSegments      Int       @default(0)
+  processedSegments  Int       @default(0)
+  cacheHitRate       Float     @default(0.0)
+  processingTimeMs   Int?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+  metadata           String?   // JSON string for additional document info
+  
+  // Relations
+  agentLogs          AgentLog[]
+  qualityMetrics     QualityMetric[]
+  
+  @@map("documents")
+  @@index([status])
+  @@index([fileHash])
+  @@index([createdAt])
+}
+
+// Translation cache - Exact matches (Tier 1)
+model TranslationCache {
+  id               Int      @id @default(autoincrement())
+  sourceText       String
+  targetText       String
+  sourceLanguage   String   // LanguageCode as string
+  targetLanguage   String   // LanguageCode as string
+  sourceHash       String   // MD5 hash for fast lookup
+  documentType     String   @default("general")
+  confidence       Float    @default(0.8)
+  createdBy        String   @default("api") // api|human|corrected
+  usageCount       Int      @default(1)
+  qualityScore     Float    @default(0.8)
+  createdAt        DateTime @default(now())
+  lastUsed         DateTime @default(now())
+  
+  @@map("translation_cache")
+  @@unique([sourceHash, sourceLanguage, targetLanguage])
+  @@index([sourceHash])
+  @@index([sourceLanguage, targetLanguage])
+  @@index([documentType])
+  @@index([lastUsed])
+}
+
+// Fuzzy matches - Vector similarity (Tier 2)
+model FuzzyTranslation {
+  id                  Int      @id @default(autoincrement())
+  sourceText          String
+  targetText          String
+  sourceLanguage      String   // LanguageCode as string
+  targetLanguage      String   // LanguageCode as string
+  documentType        String   @default("general")
+  embedding           Bytes?   // Serialized vector embedding
+  confidence          Float    @default(0.8)
+  similarityThreshold Float    @default(0.85)
+  usageCount          Int      @default(1)
+  qualityScore        Float    @default(0.8)
+  createdAt           DateTime @default(now())
+  lastUsed            DateTime @default(now())
+  
+  @@map("fuzzy_translations")
+  @@index([similarityThreshold, sourceLanguage, targetLanguage])
+  @@index([documentType])
+  @@index([lastUsed])
+}
+
+// Terminology database (Tier 3)
+model Terminology {
+  id             Int      @id @default(autoincrement())
+  sourceTerm     String
+  targetTerm     String
+  sourceLanguage String   // LanguageCode as string
+  targetLanguage String   // LanguageCode as string
+  domain         String   @default("general") // technical|proper_noun|domain_specific
+  confidence     Float    @default(0.9)
+  approvedBy     String?  // human|system
+  usageCount     Int      @default(1)
+  createdAt      DateTime @default(now())
+  
+  @@map("terminology")
+  @@unique([sourceTerm, sourceLanguage, targetLanguage, domain])
+  @@index([sourceTerm, sourceLanguage, targetLanguage])
+  @@index([domain])
+}
+
+// Agent processing logs
+model AgentLog {
+  id               Int       @id @default(autoincrement())
+  documentId       Int
+  agentName        String
+  phase            String
+  status           String    // started|completed|failed
+  processingTimeMs Int?
+  inputData        String?   // JSON string
+  outputData       String?   // JSON string
+  errorMessage     String?
+  createdAt        DateTime  @default(now())
+  
+  // Relations
+  document         Document  @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  
+  @@map("agent_logs")
+  @@index([documentId, agentName])
+  @@index([agentName])
+  @@index([status])
+  @@index([createdAt])
+}
+
+// Quality metrics tracking
+model QualityMetric {
+  id          Int      @id @default(autoincrement())
+  documentId  Int
+  metricType  String   // confidence|consistency|completeness
+  metricValue Float
+  agentName   String?
+  createdAt   DateTime @default(now())
+  
+  // Relations
+  document    Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  
+  @@map("quality_metrics")
+  @@index([documentId])
+  @@index([metricType])
+  @@index([agentName])
+}
+
+// Performance metrics for system monitoring
+model PerformanceMetric {
+  id                Int      @id @default(autoincrement())
+  metricType        String   // memory_usage|cpu_usage|processing_time|cache_hit_rate
+  metricValue       Float
+  metricUnit        String   // MB|percent|ms|rate
+  contextId         String?  // document_id or agent_name
+  timestamp         DateTime @default(now())
+  
+  @@map("performance_metrics")
+  @@index([metricType])
+  @@index([timestamp])
+  @@index([contextId])
+}
+
+// Cost tracking for budget management
+model CostMetric {
+  id            Int      @id @default(autoincrement())
+  provider      String   // google|deepl
+  operation     String   // translate|detect
+  characterCount Int
+  cost          Float    // USD
+  documentId    Int?
+  timestamp     DateTime @default(now())
+  
+  @@map("cost_metrics")
+  @@index([provider])
+  @@index([timestamp])
+  @@index([documentId])
+}
+
+// System configuration and settings
+model SystemConfig {
+  id          Int      @id @default(autoincrement())
+  configKey   String   @unique
+  configValue String   // JSON string for complex values
+  description String?
+  updatedAt   DateTime @updatedAt
+  
+  @@map("system_config")
+  @@index([configKey])
+}
+
+// User sessions and authentication (for future web interface)
+model Session {
+  id        String   @id @default(cuid())
+  userId    String?  // Optional for anonymous usage
+  sessionData String // JSON string
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  
+  @@map("sessions")
+  @@index([expiresAt])
+  @@index([userId])
+}
+
+// Audit log for security and compliance
+model AuditLog {
+  id          Int      @id @default(autoincrement())
+  action      String   // document_upload|translation_start|agent_error|etc
+  entityType  String   // document|agent|user|system
+  entityId    String?  // ID of the affected entity
+  userId      String?  // User who performed the action
+  details     String?  // JSON string with additional details
+  ipAddress   String?
+  userAgent   String?
+  timestamp   DateTime @default(now())
+  
+  @@map("audit_logs")
+  @@index([action])
+  @@index([entityType])
+  @@index([userId])
+  @@index([timestamp])
+}
+
+// Document processing queue for async operations
+model ProcessingQueue {
+  id          Int      @id @default(autoincrement())
+  documentId  Int      @unique
+  priority    String   @default("normal") // low|normal|high
+  status      String   @default("queued") // queued|processing|completed|failed
+  queuedAt    DateTime @default(now())
+  startedAt   DateTime?
+  completedAt DateTime?
+  errorMessage String?
+  retryCount  Int      @default(0)
+  maxRetries  Int      @default(3)
+  
+  @@map("processing_queue")
+  @@index([status])
+  @@index([priority])
+  @@index([queuedAt])
+}
