@@ -136,6 +136,46 @@ export async function setupTestSchema(prisma: PrismaClient): Promise<void> {
       FOREIGN KEY (documentId) REFERENCES documents(id) ON DELETE CASCADE
     )
   `);
+
+  // Fuzzy translations table for embedding search
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE fuzzy_translations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sourceText TEXT NOT NULL,
+      targetText TEXT NOT NULL,
+      sourceLanguage TEXT NOT NULL,
+      targetLanguage TEXT NOT NULL,
+      documentType TEXT DEFAULT 'general',
+      embedding BLOB,
+      confidence REAL DEFAULT 0.8,
+      similarityThreshold REAL DEFAULT 0.85,
+      usageCount INTEGER DEFAULT 1,
+      qualityScore REAL DEFAULT 0.8,
+      createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+      lastUsed DATETIME DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+
+  // Create indexes for fuzzy translations
+  await prisma.$executeRawUnsafe(`
+    CREATE INDEX idx_fuzzy_translations_languages 
+    ON fuzzy_translations(sourceLanguage, targetLanguage)
+  `);
+
+  await prisma.$executeRawUnsafe(`
+    CREATE INDEX idx_fuzzy_translations_similarity 
+    ON fuzzy_translations(similarityThreshold, sourceLanguage, targetLanguage)
+  `);
+
+  await prisma.$executeRawUnsafe(`
+    CREATE INDEX idx_fuzzy_translations_documentType 
+    ON fuzzy_translations(documentType)
+  `);
+
+  await prisma.$executeRawUnsafe(`
+    CREATE INDEX idx_fuzzy_translations_lastUsed 
+    ON fuzzy_translations(lastUsed)
+  `);
 }
 
 /**
@@ -147,6 +187,7 @@ export async function cleanupTestDatabase(prisma: PrismaClient): Promise<void> {
     // Clear all data from tables
     await prisma.translationCache.deleteMany();
     await prisma.performanceMetric.deleteMany();
+    await prisma.fuzzyTranslation.deleteMany();
     
     // Try to clean up other tables if they exist
     try {

@@ -52,6 +52,9 @@ Building a multi-agent translation system for PDF documents (20-30 pages) focusi
 - Error handling: Circuit breaker pattern with exponential backoff
 - Cost tracking: Character-based estimation with budget alerts
 
+## Testing Guidelines
+- Before implementing tests, check whether all of the code logics have been implemented according to plan
+
 ## Session Context
 - **Status**: Phase 2 completed, ready for Phase 3
 - **Build**: All TypeScript errors resolved

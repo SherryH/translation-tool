@@ -6,6 +6,7 @@
  */
 
 import { createHash } from 'crypto';
+import { PrismaClient, FuzzyTranslation } from '@prisma/client';
 
 interface EmbeddingVector {
   text: string;
@@ -23,6 +24,11 @@ export class EmbeddingSearchService {
   private embeddingCache: Map<string, number[]> = new Map();
   private readonly EMBEDDING_DIMENSION = 384; // Common embedding size
   private readonly SIMILARITY_THRESHOLD = 0.75;
+  private prisma: PrismaClient;
+
+  constructor(prisma?: PrismaClient) {
+    this.prisma = prisma || new PrismaClient();
+  }
 
   /**
    * Generate text embedding
@@ -208,22 +214,146 @@ export class EmbeddingSearchService {
 
   /**
    * Save embeddings to database for persistence
-   * This would be used to store pre-computed embeddings
+   * Stores embeddings in FuzzyTranslation table
    */
-  async saveEmbeddings(embeddings: Map<string, number[]>): Promise<void> {
-    // Implementation would save to database
-    // For now, just store in memory cache
+  async saveEmbeddings(
+    embeddings: Map<string, number[]>,
+    texts: Map<string, string>,
+    sourceLanguage: string,
+    targetLanguage: string
+  ): Promise<void> {
+    const operations = [];
+    
     for (const [hash, embedding] of embeddings) {
+      const sourceText = texts.get(hash);
+      if (!sourceText) continue;
+      
+      // Serialize embedding to buffer
+      const embeddingBuffer = Buffer.from(
+        new Float32Array(embedding).buffer
+      );
+      
+      operations.push(
+        this.prisma.fuzzyTranslation.upsert({
+          where: {
+            id: -1 // Force create since we don't have a unique constraint on embedding
+          },
+          create: {
+            sourceText,
+            targetText: '', // Will be filled when translation is done
+            sourceLanguage,
+            targetLanguage,
+            embedding: embeddingBuffer,
+            similarityThreshold: this.SIMILARITY_THRESHOLD
+          },
+          update: {
+            embedding: embeddingBuffer,
+            lastUsed: new Date()
+          }
+        })
+      );
+      
+      // Also update memory cache
       this.embeddingCache.set(hash, embedding);
     }
+    
+    // Execute all operations in a transaction
+    await this.prisma.$transaction(operations);
   }
 
   /**
    * Load embeddings from database
+   * Populates cache with stored embeddings
    */
-  async loadEmbeddings(): Promise<void> {
-    // Implementation would load from database
-    // For now, this is a placeholder
-    console.log('Loading embeddings from database...');
+  async loadEmbeddings(
+    sourceLanguage?: string,
+    targetLanguage?: string,
+    limit: number = 1000
+  ): Promise<void> {
+    const where: any = {
+      embedding: { not: null }
+    };
+    
+    if (sourceLanguage) where.sourceLanguage = sourceLanguage;
+    if (targetLanguage) where.targetLanguage = targetLanguage;
+    
+    const fuzzyTranslations = await this.prisma.fuzzyTranslation.findMany({
+      where,
+      orderBy: { lastUsed: 'desc' },
+      take: limit
+    });
+    
+    for (const ft of fuzzyTranslations) {
+      if (ft.embedding) {
+        // Deserialize embedding from buffer
+        const embedding = Array.from(
+          new Float32Array(ft.embedding.buffer, ft.embedding.byteOffset, this.EMBEDDING_DIMENSION)
+        );
+        
+        const hash = this.textHash(ft.sourceText);
+        this.embeddingCache.set(hash, embedding);
+      }
+    }
+  }
+  
+  /**
+   * Find similar texts from database
+   * Searches both in-memory cache and database
+   */
+  async findSimilarFromDB(
+    queryText: string,
+    sourceLanguage: string,
+    targetLanguage: string,
+    threshold = this.SIMILARITY_THRESHOLD,
+    limit: number = 10
+  ): Promise<SimilarityResult[]> {
+    const queryEmbedding = await this.generateEmbedding(queryText);
+    
+    // Get candidates from database
+    const candidates = await this.prisma.fuzzyTranslation.findMany({
+      where: {
+        sourceLanguage,
+        targetLanguage,
+        embedding: { not: null }
+      },
+      take: limit * 3 // Get more candidates for filtering
+    });
+    
+    const results: SimilarityResult[] = [];
+    
+    for (const candidate of candidates) {
+      if (!candidate.embedding) continue;
+      
+      // Deserialize embedding
+      const candidateEmbedding = Array.from(
+        new Float32Array(
+          candidate.embedding.buffer,
+          candidate.embedding.byteOffset,
+          this.EMBEDDING_DIMENSION
+        )
+      );
+      
+      const similarity = this.cosineSimilarity(queryEmbedding, candidateEmbedding);
+      
+      if (similarity >= threshold) {
+        results.push({
+          text: candidate.sourceText,
+          similarity,
+          hash: this.textHash(candidate.sourceText)
+        });
+      }
+    }
+    
+    // Sort by similarity and limit results
+    return results
+      .sort((a, b) => b.similarity - a.similarity)
+      .slice(0, limit);
+  }
+  
+  /**
+   * Clean up resources
+   */
+  async disconnect(): Promise<void> {
+    await this.prisma.$disconnect();
   }
 }

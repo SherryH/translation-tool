@@ -9,8 +9,6 @@ import { PrismaClient } from '@prisma/client';
 import { TranslationMemoryService } from './translation-memory';
 import { EmbeddingSearchService } from './embedding-search';
 
-const prisma = new PrismaClient();
-
 interface OptimizationConfig {
   maxCacheSize: number;
   cleanupIntervalHours: number;
@@ -31,14 +29,17 @@ export class CacheOptimizerService {
   private embeddingService: EmbeddingSearchService;
   private config: OptimizationConfig;
   private lastOptimization: Date;
+  private prisma: PrismaClient;
 
   constructor(
     memoryService: TranslationMemoryService,
     embeddingService: EmbeddingSearchService,
-    config: Partial<OptimizationConfig> = {}
+    config: Partial<OptimizationConfig> = {},
+    prisma?: PrismaClient
   ) {
     this.memoryService = memoryService;
     this.embeddingService = embeddingService;
+    this.prisma = prisma || new PrismaClient();
     this.config = {
       maxCacheSize: 1000000, // 1M entries
       cleanupIntervalHours: 24,
@@ -101,7 +102,7 @@ export class CacheOptimizerService {
    * Remove low-quality translation entries
    */
   private async removeLowQualityEntries(): Promise<number> {
-    const result = await prisma.translationCache.deleteMany({
+    const result = await this.prisma.translationCache.deleteMany({
       where: {
         qualityScore: { lt: this.config.qualityThreshold },
         usageCount: { lt: this.config.usageThreshold },
@@ -120,7 +121,7 @@ export class CacheOptimizerService {
     const cutoffDate = new Date();
     cutoffDate.setDate(cutoffDate.getDate() - this.config.maxAge);
 
-    const result = await prisma.translationCache.deleteMany({
+    const result = await this.prisma.translationCache.deleteMany({
       where: {
         lastUsed: { lt: cutoffDate },
         usageCount: { lt: 5 },
@@ -137,7 +138,7 @@ export class CacheOptimizerService {
    */
   private async deduplicateEntries(): Promise<number> {
     // Find potential duplicates (same source/target language pairs)
-    const languagePairs = await prisma.translationCache.groupBy({
+    const languagePairs = await this.prisma.translationCache.groupBy({
       by: ['sourceLanguage', 'targetLanguage'],
       _count: {
         id: true
@@ -154,7 +155,7 @@ export class CacheOptimizerService {
     let duplicatesRemoved = 0;
 
     for (const pair of languagePairs) {
-      const entries = await prisma.translationCache.findMany({
+      const entries = await this.prisma.translationCache.findMany({
         where: {
           sourceLanguage: pair.sourceLanguage,
           targetLanguage: pair.targetLanguage
@@ -175,7 +176,7 @@ export class CacheOptimizerService {
           const [best, ...duplicates] = group;
           
           for (const duplicate of duplicates) {
-            await prisma.translationCache.delete({
+            await this.prisma.translationCache.delete({
               where: { id: duplicate.id }
             });
             duplicatesRemoved++;
@@ -183,7 +184,7 @@ export class CacheOptimizerService {
 
           // Update the best entry with combined usage count
           const totalUsage = group.reduce((sum, entry) => sum + entry.usageCount, 0);
-          await prisma.translationCache.update({
+          await this.prisma.translationCache.update({
             where: { id: best.id },
             data: { usageCount: totalUsage }
           });
@@ -234,7 +235,7 @@ export class CacheOptimizerService {
    */
   private async optimizeQualityScores(): Promise<number> {
     // Boost quality scores for frequently used translations
-    const frequentEntries = await prisma.translationCache.findMany({
+    const frequentEntries = await this.prisma.translationCache.findMany({
       where: {
         usageCount: { gte: 10 }
       }
@@ -247,7 +248,7 @@ export class CacheOptimizerService {
       const newScore = Math.min(1.0, entry.qualityScore + boost);
       
       if (newScore > entry.qualityScore) {
-        await prisma.translationCache.update({
+        await this.prisma.translationCache.update({
           where: { id: entry.id },
           data: { qualityScore: newScore }
         });
@@ -256,7 +257,7 @@ export class CacheOptimizerService {
     }
 
     // Decrease quality scores for entries with low usage
-    const lowUsageEntries = await prisma.translationCache.findMany({
+    const lowUsageEntries = await this.prisma.translationCache.findMany({
       where: {
         usageCount: { lt: 2 },
         qualityScore: { gt: 0.5 },
@@ -266,7 +267,7 @@ export class CacheOptimizerService {
 
     for (const entry of lowUsageEntries) {
       const newScore = Math.max(0.3, entry.qualityScore - 0.1);
-      await prisma.translationCache.update({
+      await this.prisma.translationCache.update({
         where: { id: entry.id },
         data: { qualityScore: newScore }
       });
@@ -281,14 +282,14 @@ export class CacheOptimizerService {
    * Update cache statistics in database
    */
   private async updateCacheStatistics(): Promise<void> {
-    const stats = await prisma.translationCache.aggregate({
+    const stats = await this.prisma.translationCache.aggregate({
       _count: { id: true },
       _avg: { qualityScore: true, usageCount: true },
       _sum: { usageCount: true }
     });
 
     // Store statistics for monitoring
-    await prisma.performanceMetric.create({
+    await this.prisma.performanceMetric.create({
       data: {
         metricType: 'cache_size',
         metricValue: stats._count.id || 0,
@@ -297,7 +298,7 @@ export class CacheOptimizerService {
       }
     });
 
-    await prisma.performanceMetric.create({
+    await this.prisma.performanceMetric.create({
       data: {
         metricType: 'avg_quality_score',
         metricValue: stats._avg.qualityScore || 0,
@@ -315,7 +316,7 @@ export class CacheOptimizerService {
     avgQuality: number;
     avgUsage: number;
   }> {
-    const stats = await prisma.translationCache.aggregate({
+    const stats = await this.prisma.translationCache.aggregate({
       _count: { id: true },
       _avg: { qualityScore: true, usageCount: true }
     });

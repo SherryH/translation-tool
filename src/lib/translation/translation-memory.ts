@@ -18,14 +18,14 @@ import {
   CacheMetrics
 } from '../../types';
 
-const prisma = new PrismaClient();
-
 export class TranslationMemoryService {
   private readonly FUZZY_THRESHOLD = 0.85; // 85% similarity threshold
   private readonly CACHE_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days
   private cacheMetrics: CacheMetrics;
+  private prisma: PrismaClient;
 
-  constructor() {
+  constructor(prisma?: PrismaClient) {
+    this.prisma = prisma || new PrismaClient();
     this.cacheMetrics = {
       exactHits: 0,
       fuzzyHits: 0,
@@ -126,7 +126,7 @@ export class TranslationMemoryService {
     const sourceHash = this.generateHash(sourceText, sourceLang, targetLang);
     
     // Check if already exists
-    const existing = await prisma.translationCache.findFirst({
+    const existing = await this.prisma.translationCache.findFirst({
       where: { 
         sourceHash,
         sourceLanguage: sourceLang,
@@ -136,7 +136,7 @@ export class TranslationMemoryService {
 
     if (existing) {
       // Update usage count and last used
-      const updated = await prisma.translationCache.update({
+      const updated = await this.prisma.translationCache.update({
         where: { id: existing.id },
         data: {
           usageCount: { increment: 1 },
@@ -151,7 +151,7 @@ export class TranslationMemoryService {
     }
 
     // Create new entry
-    const created = await prisma.translationCache.create({
+    const created = await this.prisma.translationCache.create({
       data: {
         sourceHash,
         sourceText,
@@ -182,7 +182,7 @@ export class TranslationMemoryService {
   ): Promise<CachedTranslation | null> {
     const sourceHash = this.generateHash(text, sourceLang, targetLang);
     
-    const match = await prisma.translationCache.findFirst({
+    const match = await this.prisma.translationCache.findFirst({
       where: {
         sourceHash: sourceHash,
         sourceLanguage: sourceLang,
@@ -193,7 +193,7 @@ export class TranslationMemoryService {
 
     if (match) {
       // Update usage statistics
-      await prisma.translationCache.update({
+      await this.prisma.translationCache.update({
         where: { id: match.id },
         data: {
           usageCount: { increment: 1 },
@@ -219,7 +219,7 @@ export class TranslationMemoryService {
     documentType?: string
   ): Promise<FuzzyMatch | null> {
     // Get potential matches from same language pair
-    const candidates = await prisma.translationCache.findMany({
+    const candidates = await this.prisma.translationCache.findMany({
       where: {
         sourceLanguage: sourceLang,
         targetLanguage: targetLang,
@@ -254,7 +254,7 @@ export class TranslationMemoryService {
 
     if (bestMatch) {
       // Update usage for fuzzy match
-      await prisma.translationCache.update({
+      await this.prisma.translationCache.update({
         where: { id: bestMatch.id },
         data: {
           usageCount: { increment: 1 },
@@ -283,20 +283,15 @@ export class TranslationMemoryService {
       qualityScore: { gte: 0.9 }
     };
 
-    // Only add contains filter if text is short enough
-    if (text.length <= 50) {
-      whereClause.sourceText = { contains: text };
-    }
-
-    const terms = await prisma.translationCache.findMany({
+    const terms = await this.prisma.translationCache.findMany({
       where: whereClause,
       orderBy: {
         qualityScore: 'desc'
       },
-      take: 10
+      take: 50 // Get more candidates since we need to check containment
     });
 
-    // Find best terminology match
+    // Find best terminology match - check if search text contains any stored terms
     for (const term of terms) {
       if (text.toLowerCase().includes(term.sourceText.toLowerCase())) {
         return term as CachedTranslation;
@@ -385,7 +380,7 @@ export class TranslationMemoryService {
   async cleanup(): Promise<number> {
     const cutoffDate = new Date(Date.now() - this.CACHE_TTL);
     
-    const result = await prisma.translationCache.deleteMany({
+    const result = await this.prisma.translationCache.deleteMany({
       where: {
         lastUsed: { lt: cutoffDate },
         usageCount: { lt: 5 }, // Keep frequently used translations
@@ -401,7 +396,7 @@ export class TranslationMemoryService {
    */
   async optimize(): Promise<void> {
     // Remove low-quality, rarely used translations
-    await prisma.translationCache.deleteMany({
+    await this.prisma.translationCache.deleteMany({
       where: {
         qualityScore: { lt: 0.5 },
         usageCount: { lt: 2 },
@@ -410,7 +405,7 @@ export class TranslationMemoryService {
     });
 
     // Update quality scores based on usage patterns
-    const frequentlyUsed = await prisma.translationCache.findMany({
+    const frequentlyUsed = await this.prisma.translationCache.findMany({
       where: {
         usageCount: { gte: 10 }
       }
@@ -419,7 +414,7 @@ export class TranslationMemoryService {
     for (const translation of frequentlyUsed) {
       // Boost quality score for frequently used translations
       const newScore = Math.min(1.0, translation.qualityScore + 0.1);
-      await prisma.translationCache.update({
+      await this.prisma.translationCache.update({
         where: { id: translation.id },
         data: { qualityScore: newScore }
       });
