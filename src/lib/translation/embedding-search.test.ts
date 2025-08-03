@@ -171,9 +171,18 @@ describe('EmbeddingSearchService', () => {
     });
 
     it('should handle word order changes', async () => {
-      for (const [text1, text2] of wordOrderTestData.pairs) {
-        const embedding1 = await service.generateEmbedding(text1);
-        const embedding2 = await service.generateEmbedding(text2);
+      for (const pair of wordOrderTestData.pairs) {
+        expect(pair).toBeDefined();
+        expect(pair.length).toBe(2);
+        
+        const text1 = pair[0];
+        const text2 = pair[1];
+        
+        expect(text1).toBeDefined();
+        expect(text2).toBeDefined();
+        
+        const embedding1 = await service.generateEmbedding(text1!);
+        const embedding2 = await service.generateEmbedding(text2!);
         
         const similarity = service['cosineSimilarity'](embedding1, embedding2);
         expect(similarity).toBeGreaterThan(0.4); // TF-IDF is less effective at word order changes
