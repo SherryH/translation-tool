@@ -297,8 +297,13 @@ describe('EmbeddingSearchService', () => {
       
       expect(results.length).toBeGreaterThanOrEqual(1); // Should find at least one similar text
       expect(results[0]!.similarity).toBeGreaterThanOrEqual(0.5); // Threshold was set to 0.5
+      
       // Should find one of the quarterly/earnings related texts
-      const foundText = results[0]!.text;
+      const firstResult = results[0];
+      expect(firstResult).toBeDefined();
+      expect(firstResult!.text).toBeDefined();
+      
+      const foundText = firstResult!.text;
       const isRelevant = foundText.includes('quarterly') || foundText.includes('earnings');
       expect(isRelevant).toBe(true);
     });
