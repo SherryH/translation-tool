@@ -60,4 +60,7 @@ Building a multi-agent translation system for PDF documents (20-30 pages) focusi
 - **Build**: All TypeScript errors resolved
 - **Next**: Waiting for API keys and test PDF
 
+## Git Configuration
+- Use `/usr/bin/git` when using git command
+
 *Detailed implementation notes, debugging info, and complete phase documentation available in SESSION_CONTEXT.md*
